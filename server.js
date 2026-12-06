@@ -173,7 +173,12 @@ function readDemo() {
 
 // ---------- Fuel level alarm + phone notification (ntfy.sh app) ----------
 // Set NTFY_TOPIC (a long, hard-to-guess name) in the environment to turn phone notifications on.
-const NTFY_TOPIC = E.NTFY_TOPIC || '', NTFY_SERVER = (E.NTFY_SERVER || 'https://ntfy.sh').replace(/\/$/, '');
+const NTFY_TOPIC = (E.NTFY_TOPIC || '').trim(), NTFY_SERVER = (E.NTFY_SERVER || 'https://ntfy.sh').trim().replace(/\/$/, '');
+// Optional NTFY_TOKEN (an access token from an ntfy.sh account): messages then count against that account instead of the
+// shared Render IP address, which other apps on the same address can push over ntfy.sh's per-IP limits (HTTP 429).
+const NTFY_TOKEN = (E.NTFY_TOKEN || '').trim();
+const ntfyHeaders = h => NTFY_TOKEN ? Object.assign({ Authorization: 'Bearer ' + NTFY_TOKEN }, h) : h;
+let pushLast = null;                                  // result of the last notification, per channel, shown in /api/status
 // WhatsApp (free CallMeBot service): set WA_PHONE (your number with country code, digits only) and WA_APIKEY in the environment.
 const WA_PHONE = E.WA_PHONE || '', WA_APIKEY = E.WA_APIKEY || '', WA_SERVER = E.WA_SERVER || 'https://api.callmebot.com/whatsapp.php';
 // Email (free Resend service, https://resend.com): set RESEND_API_KEY and EMAIL_TO (the address you signed up to Resend with).
@@ -184,28 +189,30 @@ const ALARM_FILE = path.join(__dirname, 'alarm.json');
 let alarmL = Number(E.LOW_FUEL_L) || 800, alarmActive = false, alarmLastSent = 0, testLastSent = 0;
 try { const a = JSON.parse(fs.readFileSync(ALARM_FILE, 'utf8')); if (a && a.litres >= 0) alarmL = a.litres; } catch (_) {}
 async function notifyPhone(title, message, priority, tags, sendEmail) {
-  let ok = false;
+  let ok = false; const res = { t: Date.now(), title };
   if (sendEmail && RESEND_KEY && EMAIL_TO) {
     try {
       const r = await fetch(E.RESEND_URL || 'https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + RESEND_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: EMAIL_FROM, to: [EMAIL_TO], subject: title, text: message }) });
-      if (!r.ok) console.error('email status', r.status, (await r.text()).slice(0, 200));
+      if (!r.ok) { const b = (await r.text()).slice(0, 200); console.error('email status', r.status, b); res.email = r.status + ' ' + b; } else res.email = 'ok';
       ok = ok || r.ok;
-    } catch (e) { console.error('email', e.message); }
+    } catch (e) { console.error('email', e.message); res.email = 'error: ' + e.message; }
   }
   if (NTFY_TOPIC) {
     try {
-      const r = await fetch(NTFY_SERVER + '/' + encodeURIComponent(NTFY_TOPIC), { method: 'POST', headers: { Title: title, Priority: priority || 'default', Tags: tags || 'bell' }, body: message });
-      if (!r.ok) console.error('ntfy status', r.status);
+      const r = await fetch(NTFY_SERVER + '/' + encodeURIComponent(NTFY_TOPIC), { method: 'POST', headers: ntfyHeaders({ Title: title, Priority: priority || 'default', Tags: tags || 'bell' }), body: message });
+      if (!r.ok) { const b = (await r.text()).slice(0, 200); console.error('ntfy status', r.status, b); res.ntfy = r.status + ' ' + b; } else res.ntfy = 'ok';
       ok = ok || r.ok;
-    } catch (e) { console.error('ntfy', e.message); }
-  }
+    } catch (e) { console.error('ntfy', e.message); res.ntfy = 'error: ' + e.message; }
+  } else res.ntfy = 'off (NTFY_TOPIC not set)';
   if (WA_PHONE && WA_APIKEY) {
     try {
       const r = await fetch(WA_SERVER + '?phone=' + encodeURIComponent(WA_PHONE) + '&apikey=' + encodeURIComponent(WA_APIKEY) + '&text=' + encodeURIComponent(title + ': ' + message));
       if (!r.ok) console.error('whatsapp status', r.status);
+      res.whatsapp = r.ok ? 'ok' : String(r.status);
       ok = ok || r.ok;
-    } catch (e) { console.error('whatsapp', e.message); }
+    } catch (e) { console.error('whatsapp', e.message); res.whatsapp = 'error: ' + e.message; }
   }
+  res.ok = ok; pushLast = res;
   return ok;
 }
 function checkFuelAlarm(v) {                         // one message when the level drops below the alarm level, repeats every ALARM_REPEAT_S seconds (default 900 = 15 min, so the phone is not flooded) while it stays low
@@ -951,7 +958,7 @@ function powerHouseText(day) {                     // 09:00 yesterday to 09:00 t
 async function ntfyFile(title, buf, filename, message) {
   if (!NTFY_TOPIC || !buf) return false;
   try {
-    const r = await fetch(NTFY_SERVER + '/' + encodeURIComponent(NTFY_TOPIC), { method: 'PUT', headers: { Title: title, Filename: filename, Message: message || 'PDF report attached', Tags: 'page_facing_up' }, body: buf });
+    const r = await fetch(NTFY_SERVER + '/' + encodeURIComponent(NTFY_TOPIC), { method: 'PUT', headers: ntfyHeaders({ Title: title, Filename: filename, Message: message || 'PDF report attached', Tags: 'page_facing_up' }), body: buf });
     if (!r.ok) console.error('ntfy file status', r.status, (await r.text()).slice(0, 200));
     return r.ok;
   } catch (e) { console.error('ntfy file', e.message); return false; }
@@ -1112,7 +1119,7 @@ const server = http.createServer((req, res) => {
           if (Date.now() - testLastSent < 20000) { res.writeHead(429, H); return res.end(JSON.stringify({ error: 'wait' })); }
           testLastSent = Date.now();
           const ok = await notifyPhone('AL DHOUR POWER PLANT - TEST', 'Alert notifications are working.', 'default', 'white_check_mark', true);
-          res.writeHead(200, H); return res.end(JSON.stringify({ ok, push: PUSH_ON }));
+          res.writeHead(200, H); return res.end(JSON.stringify({ ok, push: PUSH_ON, result: pushLast }));
         }
         const n = Number(j.litres);
         if (!isFinite(n) || n < 0 || n > 100000) { res.writeHead(400, H); return res.end(JSON.stringify({ error: 'bad value' })); }
@@ -1151,7 +1158,7 @@ const server = http.createServer((req, res) => {
       generators: gens.map(({ id, label, ratedKva }) => ({ id, label, ratedKva: ratedKva || null })), solar: SOLAR ? { id: SOLAR.id, label: SOLAR.label, kwp: SOLAR.kwp || null } : null,
       decimals: Object.fromEntries([...cfg.points.map(p => [p.key, p.decimals ?? 0]), ...(cfg.shared || []).map(p => [p.key, p.decimals ?? 0])]),
       demo: cfg.mode !== 'fbox' && cfg.mode !== 'push', now: Date.now(), pollSeconds: cfg.pollSeconds,
-      online: onlineCount(), solarTotal: { kwh: +sol.kwh.toFixed(2), since: sol.since, kw: +solarKw(state.values || {}).toFixed(1) }, solarSave: solarSave(), fuelToday: fuelToday(), genFuel: genFuel(state.values), outside: wNow ? { c: wNow.c, t: wNow.t } : null, alarm: { litres: alarmL, push: PUSH_ON, active: alarmActive }, autoRscan: { on: AUTO.on, resets: autoCount, log: rscanLog.slice(-20) }, conn: state.conn, error: state.error, updated: state.updated, values: state.values, history: history.filter(h => Date.now() - h.t < DAY)
+      online: onlineCount(), solarTotal: { kwh: +sol.kwh.toFixed(2), since: sol.since, kw: +solarKw(state.values || {}).toFixed(1) }, solarSave: solarSave(), fuelToday: fuelToday(), genFuel: genFuel(state.values), outside: wNow ? { c: wNow.c, t: wNow.t } : null, alarm: { litres: alarmL, push: PUSH_ON, active: alarmActive, lastPush: pushLast }, autoRscan: { on: AUTO.on, resets: autoCount, log: rscanLog.slice(-20) }, conn: state.conn, error: state.error, updated: state.updated, values: state.values, history: history.filter(h => Date.now() - h.t < DAY)
     }));
   }
   const file = path.join(__dirname, 'public', url === '/' ? 'index.html' : url);
