@@ -974,8 +974,10 @@ function powerHousePdf(day) {
   L.push({ text: 'TOTAL            ' + d.cols.map((c, i) => cell(d.total[i], i)).join(''), bold: true, size: 7 }, '', { text: d.note, size: 7 });
   return textPdf(L, { landscape: true, footer: 'AIN EBEL POWER HOUSE - generated ' + new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC' });
 }
+// The plain-text 09:05 report is turned off: Elie gets the designed Al Dhour PDF (kW graph, 06:00-06:00)
+// from the project's own daily report instead. Add the entry back to turn the plain report on again.
 const DAILY_PUSHES = [
-  { key: 'powerhouse', at: 9 * 60 + 5, title: 'AIN EBEL POWER HOUSE - daily report', tags: 'zap', text: powerHouseText, pdf: powerHousePdf, file: day => 'AinEbel-power-house-' + day + '.pdf' },
+  // { key: 'powerhouse', at: 9 * 60 + 5, title: 'AIN EBEL POWER HOUSE - daily report', tags: 'zap', text: powerHouseText, pdf: powerHousePdf, file: day => 'AinEbel-power-house-' + day + '.pdf' },
 ];
 async function dailyPushes() {
   if (!NTFY_TOPIC) return;
